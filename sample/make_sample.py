@@ -19,12 +19,13 @@ BAGS = {
 FULL, SMALL, TRIAL, CAT = BAGS
 TOY = ("Rope toy", "TOY-ROPE", 9.00)
 END = datetime(2026, 12, 27, 18, 0)
+CUSTOMERS = 6900  # about $40,000 a month in sales
 
 
 def make_orders(rng):
     """-> [(when, email, [(name, SKU, price, quantity)], tags)] and each customer's true days per bag."""
     orders, truth = [], {}
-    kinds = rng.choices(["small dog", "medium dog", "large dog", "cat", "toy only"], [150, 110, 190, 120, 50], k=620)
+    kinds = rng.choices(["small dog", "medium dog", "large dog", "cat", "toy only"], [150, 110, 190, 120, 50], k=CUSTOMERS)
     for number, kind in enumerate(kinds, 1):
         email = f"customer{number:04d}@example.com"
         when = END - timedelta(days=rng.uniform(0, 420))

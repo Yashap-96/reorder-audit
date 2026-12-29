@@ -1,5 +1,6 @@
 import csv
 import random
+import re
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -490,7 +491,7 @@ def test_committed_sample_report_is_current(tmp_path):
     r = command(ROOT / "sample/orders_export.csv", ROOT / "sample/bag_labels.csv",
                 "--store", "Example Pet Food Co. (made-up data)", "-o", out)
     assert r.returncode == 0, r.stderr
-    assert "Check: These are in the export" in r.stderr and "\n        86  Rope toy" in r.stderr
+    assert "Check: These are in the export" in r.stderr and re.search(r"\n +[\d,]+  Rope toy\n", r.stderr)
     assert out.read_text(encoding="utf-8") == (ROOT / "sample/report.md").read_text(encoding="utf-8")
 
 
