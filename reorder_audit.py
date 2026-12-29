@@ -1,26 +1,36 @@
 #!/usr/bin/env python3
-"""Reorder audit: a Shopify orders export + supply days per product -> a Markdown report.
+"""Reorder audit for pet food stores: a Shopify orders export + bag labels -> a Markdown report.
 
-    python3 reorder_audit.py orders_export.csv supply_days.csv --store "Store name" -o report.md
+    python3 reorder_audit.py orders_export.csv bag_labels.csv --store "Store name" -o report.md
+
+How long a bag lasts depends on the pet, and orders don't say how big the pet is. So the label
+gives the days for each pet size, and the store's own reorders show which size fits its buyers.
 """
 import argparse
 import csv
+import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from math import log
 from pathlib import Path
-from statistics import median
+from statistics import median, quantiles
 from typing import Optional
 
 WINDOW_DAYS = 365
-WINBACK_RATE = 0.10  # an assumption, labeled as one in the report ("1 in 10")
-FEW_REPEATERS = 10   # below this, warn that the typical gap is shaky
+WINBACK_RATE = 0.10    # an assumption, labeled as one in the report ("1 in 10")
+ENOUGH_REORDERS = 10   # below this, reminder days come from the label alone
+SHORTEST_TO_SUBSCRIBE = 14  # days; trial bags aren't what to put on subscription
+SIZES = ("small", "medium", "large")
 
+LABEL_COLUMNS = ["product", "bag", *SIZES]
 ORDER_COLUMNS = ["Name", "Email", "Financial Status", "Subtotal", "Created at",
                  "Lineitem quantity", "Lineitem name"]
 NOT_PURCHASES = {"refunded", "voided", "expired"}
 SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€"}
+GRAMS = {"g": 1, "gram": 1, "kg": 1000, "oz": 28.3495, "ounce": 28.3495, "lb": 453.592, "pound": 453.592}
+FRACTIONS = {"¼": " 1/4", "½": " 1/2", "¾": " 3/4", "⅓": " 1/3", "⅔": " 2/3", "⅛": " 1/8"}
 
 
 class AuditError(Exception):
@@ -30,8 +40,9 @@ class AuditError(Exception):
 @dataclass(frozen=True)
 class Product:
     name: str
-    supply_days: int
-    keys: tuple  # normalized line item names or SKUs
+    food: str     # rows with the same food are sizes or flavors of it
+    supply: dict = field(hash=False)  # pet size -> days one unit lasts, from the label
+    keys: tuple   # normalized line item names or SKUs
 
 
 @dataclass
@@ -41,6 +52,7 @@ class Order:
     customer: str = ""
     status: str = ""
     cancelled: bool = False
+    renewal: bool = False  # placed by a subscription, not by the customer
     subtotal: Optional[float] = None
     currency: str = ""
     items: list = field(default_factory=list)  # (line item name, SKU, quantity)
@@ -48,15 +60,19 @@ class Order:
 
 @dataclass
 class ProductResult:
-    name: str
-    supply_days: int
+    product: Product
     customers: int
     repeaters: int
     median_gap: Optional[float]
+    paces: list        # days per unit, one for each usable reorder
+    size: str          # the pet size whose label days fit this product's buyers best
+    run_out: int       # days until a typical buyer runs out
+    from_orders: bool  # False: too few reorders, so size and run_out are the label's
 
 
 @dataclass
 class Audit:
+    """Customers here are food customers: people who bought a product in the label file."""
     as_of: date
     first_order: date
     currency: str
@@ -64,9 +80,9 @@ class Audit:
     customers: int
     one_time: int
     aov: float
-    median_late: Optional[float] = None  # days past run-out; negative means early
-    not_run_out: int = 0        # one-time buyers who should still have product left
-    one_time_unlisted: int = 0  # one-time buyers of nothing in the supply file
+    renewal_share: float = 0
+    not_run_out: int = 0      # one-time buyers who should still have food left
+    other_customers: int = 0  # bought only things that aren't in the label file
     unlisted: Counter = field(default_factory=Counter)  # line item name -> orders in window
     skipped: Counter = field(default_factory=Counter)   # reason -> orders in window
 
@@ -84,13 +100,14 @@ def reminder_day(supply_days):
     return supply_days - min(10, max(1, round(supply_days * 0.2)))
 
 
-# --- Reading the files ------------------------------------------------------
+# --- Reading the bag labels -------------------------------------------------
 
 def normalize(text):
     return " ".join((text or "").lower().split())
 
 
 def read_rows(path, required):
+    csv.field_size_limit(10 ** 9)  # order notes can be long
     try:
         with open(path, newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
@@ -101,36 +118,116 @@ def read_rows(path, required):
     except OSError as e:
         raise AuditError(f"Can't read {path}: {e.strerror}") from None
     except UnicodeDecodeError:
-        raise AuditError(f"{path} is not a UTF-8 CSV file") from None
+        raise AuditError(f"{path} isn't a UTF-8 file. In Excel, save it as \"CSV UTF-8\".") from None
+    except csv.Error as e:
+        raise AuditError(f"{path} isn't a readable CSV file: {e}") from None
 
 
-def load_supply(path):
+def parse_amount(text):
+    """"25 lb", "12 x 5.5 oz", "1 1/2 cups", "2½ cups", "24 cans" -> (number, unit). Weights become grams."""
+    clean = normalize(text)
+    for symbol, fraction in FRACTIONS.items():
+        clean = clean.replace(symbol, fraction)
+    match = re.fullmatch(r"(?:(\d+) ?[x×] ?)?"
+                         r"(?:(\d+)[ -])?(\d+)/([1-9]\d*) ?([a-z]+)\.?", clean.strip())
+    if match:
+        packs, whole, top, bottom, unit = match.groups()
+        amount = int(whole or 0) + int(top) / int(bottom)
+    else:
+        match = re.fullmatch(r"(?:(\d+) ?[x×] ?)?(\d+|\d*\.\d+) ?([a-z]+)\.?", clean.strip())
+        if not match:
+            raise ValueError(text)
+        packs, amount, unit = match.groups()
+        amount = float(amount)
+    amount *= int(packs or 1)
+    if not amount:
+        raise ValueError(text)
+    if unit not in GRAMS:
+        unit = re.sub(r"(?<=ch|sh)es$|s$", "", unit)
+    return (amount * GRAMS[unit], "g") if unit in GRAMS else (amount, unit)
+
+
+def cup_grams(row):
+    """Every US label prints both kcal/kg and kcal/cup; together they give the weight of a cup."""
+    try:
+        per_kg, per_cup = (float((row.get(c) or "").replace(",", "")) for c in ("kcal_per_kg", "kcal_per_cup"))
+    except ValueError:
+        raise AuditError("feeding in cups needs kcal_per_kg and kcal_per_cup from the label") from None
+    if not 0 < per_cup < per_kg:
+        raise AuditError("kcal_per_kg and kcal_per_cup look swapped")
+    return per_cup / per_kg * 1000
+
+
+def days_per_unit(row, size):
+    """Whole days one unit lasts a pet of this size, rounded down."""
+    def read(column):
+        try:
+            return parse_amount(row[column])
+        except ValueError:
+            raise AuditError(f"can't read {column} \"{(row[column] or '').strip()}\". Write one amount with its "
+                             "unit, such as 25 lb, 1 1/2 cups or 200 g") from None
+
+    amount, unit = read(size)
+    if unit == "day":
+        days = int(amount)
+    else:
+        bag, bag_unit = read("bag")
+        if unit == "cup" and bag_unit == "g":
+            amount, unit = amount * cup_grams(row), "g"
+        if unit != bag_unit:
+            raise AuditError(f"can't compare the bag ({row['bag'].strip()}) with the daily amount ({row[size].strip()})")
+        days = int(bag / amount + 1e-9)
+    if days < 2:
+        raise AuditError(f"one unit lasts a {size} pet less than 2 days. Leave {size} blank if those pets wouldn't buy it")
+    if days > 400:
+        raise AuditError(f"one unit would last a {size} pet {days} days. Check the units")
+    return days
+
+
+def load_labels(path):
     products, seen = [], set()
-    for line, row in read_rows(path, ["product", "supply_days"]):
-        name = (row["product"] or "").strip()
-        days = (row["supply_days"] or "").strip()
-        if not name and not days:
+    for line, row in read_rows(path, LABEL_COLUMNS):
+        if not any(v and v.strip() for k, v in row.items() if k):
             continue
-        if not name or not days.isdecimal() or int(days) < 2 or None in row:
-            raise AuditError(f"{path} line {line}: needs a product and a whole number of supply days "
-                             "(2 or more). Put quotes around a product name that contains a comma.")
-        keys = tuple(normalize(k) for k in (row.get("match") or "").split("|") if k.strip())
-        keys = tuple(dict.fromkeys(keys)) or (normalize(name),)
-        for key in keys:
-            if key in seen:
-                raise AuditError(f"{path} line {line}: \"{key}\" is listed more than one time")
-            seen.add(key)
-        products.append(Product(name, int(days), keys))
+        try:
+            if None in row:
+                raise AuditError("too many columns. Put quotes around anything that contains a comma")
+            name = (row["product"] or "").strip()
+            if not name:
+                raise AuditError("needs a product name")
+            supply = {size: days_per_unit(row, size) for size in SIZES if (row[size] or "").strip()}
+            if not supply:
+                raise AuditError("needs a daily amount for at least one of small, medium or large")
+            if list(supply.values()) != sorted(supply.values(), reverse=True):
+                raise AuditError("the label days say a bigger pet eats less. Check small, medium and large")
+            keys = tuple(dict.fromkeys(normalize(k) for k in (row.get("match") or "").split("|") if k.strip()))
+            keys = keys or (normalize(name),)
+            for key in keys:
+                if key in seen:
+                    raise AuditError(f"\"{key}\" is listed more than one time")
+                seen.add(key)
+        except AuditError as e:
+            raise AuditError(f"{path} line {line}: {e}") from None
+        products.append(Product(name, normalize(row.get("food")) or normalize(name), supply, keys))
     if not products:
         raise AuditError(f"{path} has no products in it")
     return products
 
+
+# --- Reading the orders -----------------------------------------------------
 
 def customer_key(row):
     email = normalize(row["Email"])
     if email:
         return email
     return "".join(c for c in row.get("Phone") or "" if c.isdigit())
+
+
+def is_renewal(row):
+    """Subscription apps tag their orders (Recharge: "Subscription Recurring Order"), and Shopify's own
+    subscriptions show in Source. A first subscription order was still the customer's own choice."""
+    tags = normalize(row.get("Tags"))
+    return "subscription" in tags + normalize(row.get("Source")) and "first order" not in tags
 
 
 def load_orders(path):
@@ -157,6 +254,7 @@ def load_orders(path):
         order.status = order.status or normalize(row["Financial Status"])
         order.currency = order.currency or (row.get("Currency") or "").strip()
         order.cancelled = order.cancelled or bool((row.get("Cancelled at") or "").strip())
+        order.renewal = order.renewal or is_renewal(row)
         item = (row["Lineitem name"] or "").strip()
         if item and quantity > 0:
             order.items.append((item, normalize(row.get("Lineitem sku")), quantity))
@@ -171,26 +269,64 @@ def skip_reason(order):
     if order.cancelled or order.status in NOT_PURCHASES:
         return "cancelled, refunded or voided"
     if not order.subtotal:
-        return "free ($0)"
+        return "for $0"
     if not order.customer:
         return "without an email or phone"
     return None
 
 
+def typical_buyer(supply, paces):
+    """(pet size, days until run-out, whether the orders were enough to tell).
+
+    With enough reorders, take the pet size whose label days are closest to the store's real pace, and
+    the earlier of the two: reordering late doesn't make a bag last longer, and reordering early means
+    it ran out sooner than the label says."""
+    if len(paces) >= ENOUGH_REORDERS:
+        pace = median(paces)
+        size = min(supply, key=lambda s: abs(log(supply[s] / pace)))
+        return size, max(2, min(supply[size], int(pace))), True
+    size = "medium" if "medium" in supply else min(supply, key=supply.get)
+    return size, supply[size], False
+
+
+def measure(product, histories, renewals, window_start):
+    """One product's row. histories: customer -> day -> units of each product of the same food."""
+    customers = repeaters = 0
+    gaps, paces = [], []
+    for customer, history in histories.items():
+        days = sorted(history)
+        bought = [d for d in days if product in history[d]]
+        if not bought or bought[-1] <= window_start:
+            continue
+        customers += 1
+        repeaters += days[-1] > bought[0]
+        for day, following in zip(days, days[1:]):
+            # A renewal's date was set by the subscription, so it says nothing about how fast food goes.
+            if product not in history[day] or following <= window_start or (customer, following) in renewals:
+                continue
+            gap = (following - day).days
+            gaps.append(gap)
+            if len(history[day]) == 1:  # with two sizes bought together, the gap can't be split between them
+                paces.append(gap / history[day][product])
+    return ProductResult(product, customers, repeaters, median(gaps) if gaps else None, paces,
+                         *typical_buyer(product.supply, paces))
+
+
 def audit(orders, products, as_of=None):
-    """Customers are people with an order in the 365 days up to as_of. Whether they
-    "bought again" looks at the whole export, so a customer whose first order was
-    13 months ago is not mistaken for a one-time buyer. Orders on the same day are
-    one purchase."""
+    """Customers are people who bought food in the 365 days up to as_of. Whether they came back looks at
+    the whole export, so a customer whose first order was 13 months ago is not mistaken for a one-time
+    buyer. Orders on the same day are one purchase."""
     as_of = as_of or max(o.day for o in orders)
     window_start = as_of - timedelta(days=WINDOW_DAYS)  # exclusive
     orders = [o for o in orders if o.day <= as_of]
 
     by_key = {key: p for p in products for key in p.keys}
     skipped, unlisted = Counter(), Counter()
-    store = defaultdict(set)  # customer -> purchase days
-    bought = {p: defaultdict(Counter) for p in products}  # product -> customer -> day -> units
-    recent = []
+    visits = defaultdict(set)  # customer -> days they bought anything
+    foods = {p.food: defaultdict(lambda: defaultdict(Counter)) for p in products}  # food -> customer -> day -> units
+    renewals = set()     # (customer, day)
+    food_orders = []     # in the window
+    food_customers, all_customers = set(), set()
 
     for o in orders:
         in_window = o.day > window_start
@@ -198,62 +334,49 @@ def audit(orders, products, as_of=None):
         if reason:
             skipped[reason] += in_window
             continue
-        store[o.customer].add(o.day)
-        if in_window:
-            recent.append(o)
-        names = set()
+        visits[o.customer].add(o.day)
+        if o.renewal:
+            renewals.add((o.customer, o.day))
+        others, has_food = set(), False
         for item, sku, quantity in o.items:
             product = by_key.get(normalize(item)) or by_key.get(sku)
             if product:
-                bought[product][o.customer][o.day] += quantity
+                has_food = True
+                foods[product.food][o.customer][o.day][product] += quantity
             else:
-                names.add(item)
+                others.add(item)
         if in_window:
-            unlisted.update(names)
+            unlisted.update(others)
+            all_customers.add(o.customer)
+            if has_food:
+                food_orders.append(o)
+                food_customers.add(o.customer)
 
-    if not recent:
-        raise AuditError(f"No customers with a usable order in the 12 months up to {as_of}")
-    currencies = {o.currency for o in recent if o.currency}
+    if not food_orders:
+        raise AuditError(f"No one bought a product from your label file in the 12 months up to {as_of}. Check that "
+                         "its names (or match values) are exactly the export's \"Lineitem name\" or SKU")
+    currencies = {o.currency for o in food_orders if o.currency}
     if len(currencies) > 1:
         raise AuditError(f"Orders use more than one currency ({', '.join(sorted(currencies))}), "
                          "so an average order value would be wrong")
 
-    results, late = [], []
-    for p in products:
-        customers = repeaters = 0
-        gaps = []
-        for units in bought[p].values():
-            days = sorted(units)
-            if days[-1] <= window_start:
-                continue
-            customers += 1
-            repeaters += len(days) > 1
-            for before, after in zip(days, days[1:]):
-                if after > window_start:
-                    gap = (after - before).days
-                    gaps.append(gap)
-                    late.append(gap - p.supply_days * units[before])
-        results.append(ProductResult(p.name, p.supply_days, customers, repeaters,
-                                     median(gaps) if gaps else None))
+    results = [measure(p, foods[p.food], renewals, window_start) for p in products]
 
-    active = {c: days for c, days in store.items() if max(days) > window_start}
-    one_time = {c: max(days) for c, days in active.items() if len(days) == 1}
-    not_run_out = one_time_unlisted = 0
-    for c, day in one_time.items():
-        supplies = [p.supply_days * bought[p][c][day] for p in products if c in bought[p]]
-        if not supplies:
-            one_time_unlisted += 1
-        elif day + timedelta(days=max(supplies)) > as_of:
-            not_run_out += 1
+    one_time = {c for c in food_customers if len(visits[c]) == 1}
+    supplied_until = defaultdict(lambda: date.min)
+    for r in results:
+        for customer, history in foods[r.product.food].items():
+            for day, units in history.items():
+                until = day + timedelta(days=r.run_out * units[r.product])
+                supplied_until[customer] = max(supplied_until[customer], until)
 
     return Audit(
-        as_of=as_of, first_order=min(o.day for o in orders),
-        currency=next(iter(currencies), "USD"), products=results,
-        customers=len(active), one_time=len(one_time),
-        aov=sum(o.subtotal for o in recent) / len(recent),
-        median_late=median(late) if late else None,
-        not_run_out=not_run_out, one_time_unlisted=one_time_unlisted,
-        unlisted=unlisted, skipped=+skipped)
+        as_of=as_of, first_order=min(o.day for o in orders), currency=next(iter(currencies), "USD"),
+        products=results, customers=len(food_customers), one_time=len(one_time),
+        aov=sum(o.subtotal for o in food_orders) / len(food_orders),
+        renewal_share=sum(o.renewal for o in food_orders) / len(food_orders),
+        not_run_out=sum(supplied_until[c] > as_of for c in one_time),
+        other_customers=len(all_customers - food_customers), unlisted=unlisted, skipped=+skipped)
 
 
 # --- The report -------------------------------------------------------------
@@ -262,103 +385,165 @@ def percent(part, whole):
     return f"{part / whole:.0%}" if whole else "n/a"
 
 
-def days_text(n):
-    n = int(n + 0.5)
-    return f"{n} day" if n == 1 else f"{n} days"
+def count(n, noun):
+    return f"{n:,} {noun}" + ("" if n == 1 else "s")
+
+
+def whole(n):
+    return int(n + 0.5)
 
 
 def money(amount, currency, figures=None):
     """Exact to the cent, or rounded to some significant figures for estimates."""
     if figures:
         digits = len(str(int(amount)))
-        amount = round(amount, min(0, figures - digits))
-        text = f"{amount:,.0f}"
+        text = f"{round(amount, min(0, figures - digits)):,.0f}"
     else:
         text = f"{amount:,.2f}".removesuffix(".00")
     return SYMBOLS.get(currency, currency + " ") + text
 
 
-def lateness_text(late):
-    if late is None:
-        return "No one has reordered a listed product yet, so there is no typical gap to show."
-    if abs(late) < 1:
-        return "Customers who do reorder typically do it right around the day their product runs out."
-    side = "past" if late > 0 else "before"
-    return f"Customers who do reorder typically do it about {days_text(abs(late))} {side} the day their product runs out."
+def cell(text):
+    return text.replace("|", "\\|")
+
+
+def pace_text(r):
+    """What the lead product's repeat buyers show about pets eating at different speeds."""
+    name = r.product.name
+    if r.from_orders and len(r.paces) > 1:
+        early, _, late = quantiles(r.paces, n=4, method="inclusive")
+        if late >= early * 1.25:
+            return (f"Pets eat at different speeds: a quarter of reorders of {name} come within {whole(early)} "
+                    f"days per bag, and another quarter take {whole(late)} or more, so one reminder date can’t suit "
+                    "every pet.")
+    if r.median_gap is None:
+        return f"No one has chosen to reorder {name} yet, so there is no typical gap to show."
+    return f"Repeat buyers of {name} typically come back after {count(whole(r.median_gap), 'day')}."
+
+
+def days_by_size(r):
+    """Label days, except where the orders show this product's typical buyer runs out sooner."""
+    return {**r.product.supply, r.size: r.run_out}
+
+
+def delivery_text(r):
+    """Whole weeks, rounded down so the next bag lands before the last one is empty."""
+    weeks = [(max(1, days // 7), size) for size, days in reversed(list(days_by_size(r).items()))]
+    if len(weeks) == 1:
+        return count(weeks[0][0], "week")
+    parts = [f"{count(n, 'week')} for a {size} pet" for n, size in weeks]
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
 def render(a, store):
-    winback = max(1, round(a.winback_orders))
-    orders_text = f"{winback:,} order" + ("" if winback == 1 else "s")
+    lead = max(a.products, key=lambda r: (r.run_out >= SHORTEST_TO_SUBSCRIBE, r.customers))
+    by_size = any(len(r.product.supply) > 1 for r in a.products)
+    n = len(a.products)
+    which = {1: lead.product.name, 2: "both products", 3: "all three products", 4: "all four products"}.get(
+        n, f"all {n} products")
+
+    if a.one_time:
+        opening = f"{percent(a.one_time, a.customers)} of your food customers in the last 12 months have bought only once."
+        payoff = (" Reminders timed to when the bag runs out, plus a subscribe-and-save option, could bring back about "
+                  f"{money(a.money_at_stake, a.currency, 2)} a year in orders you’re missing now, assuming they win "
+                  "back 1 in 10 one-time buyers.")
+        orders = whole(a.winback_orders)
+        orders_text = f"about {count(orders, 'order')}" if a.winback_orders >= 1 else "less than 1 order"
+        stake = (f"{a.one_time:,} of {count(a.customers, 'food customer')} bought once. If run-out reminders bring "
+                 f"back 1 in 10 of them for one more order at your {money(a.aov, a.currency)} average, that’s "
+                 f"{orders_text}, or {money(a.money_at_stake, a.currency, 3)} a year. "
+                 "The 1 in 10 is an assumption to test, not a promise.")
+    else:
+        opening, payoff = "All of your food customers in the last 12 months have bought more than once.", ""
+        stake = "no one-time buyers in the last 12 months, so there is nothing to win back here."
+
     lines = [
         f"# Reorder audit: {store}", "",
-        f"**The short version:** {percent(a.one_time, a.customers)} of your customers in the last 12 months "
-        f"have bought only once. {lateness_text(a.median_late)} A reminder timed before run-out, plus a "
-        "subscribe-and-save option, could bring back about "
-        f"{money(a.money_at_stake, a.currency, 2)} a year in orders you’re missing now, assuming it wins back "
-        "1 in 10 one-time buyers.", "",
+        f"**The short version:** {opening} {pace_text(lead)}{payoff}", "",
         "| Product | Supply per unit | Customers (12 months) | Bought again | Typical gap between orders | Best reminder day |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
-    for p in a.products:
-        gap = "n/a" if p.median_gap is None else days_text(p.median_gap)
-        name = p.name.replace("|", "\\|")
-        lines.append(f"| {name} | {p.supply_days} days | {p.customers:,} | {percent(p.repeaters, p.customers)} "
-                     f"| {gap} | Day {reminder_day(p.supply_days)} |")
+    for r in a.products:
+        supply = f"{r.product.supply[r.size]} days" + (f" ({r.size} pet)" if len(r.product.supply) > 1 else "")
+        if by_size and len(r.product.supply) == 1 and r.size != "medium":
+            supply += f" ({r.size} pet)"
+        gap = "n/a" if r.median_gap is None else count(whole(r.median_gap), "day")
+        lines.append(f"| {cell(r.product.name)} | {supply} | {r.customers:,} | {percent(r.repeaters, r.customers)} "
+                     f"| {gap} | Day {reminder_day(r.run_out)} |")
 
-    top = max(a.products, key=lambda p: p.customers)
-    count = len(a.products)
-    which = top.name if count == 1 else {2: "both products", 3: "all three products"}.get(count, f"all {count} products")
-    first = "" if count == 1 else " first"
-    why = "" if count == 1 else f"it has the most buyers, and one unit lasts {top.supply_days} days. "
-    start = f"start with 10% off and a {top.supply_days}-day delivery interval."
+    already = (f"{a.renewal_share:.0%} of your food orders are already subscription renewals, so build on that. "
+               if a.renewal_share else "")
     lines += [
         "",
-        f"**Money at stake:** {a.one_time:,} of {a.customers:,} customers bought once. If run-out reminders bring "
-        f"back 1 in 10 of them for one more order at your {money(a.aov, a.currency)} average, that’s about "
-        f"{orders_text}, or {money(a.money_at_stake, a.currency, 3)} a year. "
-        "The 1 in 10 is an assumption to test, not a promise.", "",
+        f"**Money at stake:** {stake}", "",
         "**Three fixes, in order:**", "",
         f"1. **Run-out reminders for {which}:** one email on the day shown above, a second 5 days later, "
-        "both skipped for anyone who already reordered.",
-        f"2. **Subscribe and save on {top.name}{first}:** {why}{start if not why else start.capitalize()}",
-        f"3. **Cancel saves and payment recovery:** offer a skip or a {round(top.supply_days * 1.5)}-day interval "
+        "both skipped for anyone who already reordered. "
+        + ("Ask for the pet’s weight at signup or checkout, and use the by-size days below once you know it. "
+           if by_size else "")
+        + "After someone’s second order, time it to their own gap.",
+        f"2. **Subscribe and save on {lead.product.name}{' first' if n > 1 else ''}:** {already}Offer delivery every "
+        f"{delivery_text(lead)}, starting with 10% off.",
+        "3. **Cancel saves and payment recovery:** offer a skip, a longer gap between deliveries or a smaller bag "
         "before a cancel goes through, and retry failed cards before the subscription ends.", "",
-        "**What I’d check once I can see your store:** how many emails you can legally send to (your subscriber "
-        "list), whether any subscriptions already fail on payment, and which product pages get the most repeat "
-        "visits.", "",
-        "**How I counted:**", "",
-        f"- The 12 months end on {a.as_of}. “Bought again” means the same product on a later day; “bought once” "
-        "means one purchase of anything.",
-        "- Average order value is after discounts, before shipping and tax.",
-        "- Reminder days are for one unit. Someone who buys two needs the reminder later.",
     ]
+    if by_size:
+        lines += ["**Reminder day by pet size:**", "",
+                  "| Product | Small pet | Medium pet | Large pet |", "| --- | --- | --- | --- |"]
+        for r in a.products:
+            days = days_by_size(r)
+            cells = [f"Day {reminder_day(days[s])}" if s in days else "–" for s in SIZES]
+            lines.append(f"| {cell(r.product.name)} | {' | '.join(cells)} |")
+        lines.append("")
+
+    lines += [
+        "**What I’d check once I can see your store:** how many emails you can legally send to (your subscriber "
+        "list), whether you already collect each pet’s weight, whether any subscriptions already fail on payment, "
+        "and which product pages get the most repeat visits.", "",
+        "**How I counted:**", "",
+        f"- The 12 months end on {a.as_of}. “Bought again” means a later order of the same food in any size or "
+        "flavor. “Bought once” means one purchase of anything.",
+        "- Supply comes from the feeding guide on the label. Your orders don’t show how big each pet is, so the "
+        "size shown is the one that best fits how fast your customers reorder.",
+        "- Reminder days count from the order date and are for one unit. Someone who buys two needs the reminder later.",
+        "- Average order value covers orders with food in them, after discounts, before shipping and tax.",
+    ]
+    unsure = [r.product.name for r in a.products if not r.from_orders]
+    if unsure:
+        lines.append(f"- Too few reorders to tell the pet size, so these days come from the label alone: {', '.join(unsure)}.")
+    if a.renewal_share:
+        lines.append("- Subscription renewals count as buying again, but not toward the typical gap, because the "
+                     "subscription sets their date.")
     if a.first_order > a.as_of - timedelta(days=WINDOW_DAYS - 31):
         lines.append(f"- The order export only goes back to {a.first_order}, so these numbers cover less than 12 months.")
     if a.not_run_out:
-        lines.append(f"- {a.not_run_out:,} of the {a.one_time:,} one-time buyers bought so recently that their "
-                     "product shouldn’t have run out yet. Some of them may still reorder on their own.")
-    if a.one_time_unlisted:
-        lines.append(f"- {a.one_time_unlisted:,} of the {a.one_time:,} one-time buyers bought only products that "
-                     "aren’t in the table, so a run-out reminder wouldn’t reach them as things stand.")
+        lines.append(f"- {a.not_run_out:,} of the {a.one_time:,} one-time buyers bought so recently that their food "
+                     "shouldn’t have run out yet. Some of them may still reorder on their own.")
+    if a.other_customers:
+        verb = "isn’t" if a.other_customers == 1 else "aren’t"
+        lines.append(f"- {count(a.other_customers, 'customer')} who didn’t buy any of these products {verb} counted.")
     if a.skipped:
-        lines.append("- Left out: " + ", ".join(f"{n:,} {reason}" for reason, n in sorted(a.skipped.items())) + " orders.")
+        lines.append("- Left out: " + "; ".join(f"{count(k, 'order')} {why}" for why, k in sorted(a.skipped.items())) + ".")
     return "\n".join(lines) + "\n"
 
 
 def warnings(a):
     """Things for the person running the audit to check before sending it."""
-    for p in a.products:
-        if not p.customers:
-            yield (f"No one bought \"{p.name}\". Check that its name or `match` value is exactly the "
-                   "\"Lineitem name\" or SKU in the export.")
-        elif p.repeaters < FEW_REPEATERS:
-            yield f"\"{p.name}\" has only {p.repeaters} repeat customers, so its typical gap is shaky."
-        if p.median_gap is not None and p.median_gap <= reminder_day(p.supply_days):
-            yield (f"\"{p.name}\" is typically reordered by day {days_text(p.median_gap).split()[0]}, before the "
-                   f"day {reminder_day(p.supply_days)} reminder. Check its supply days against the label.")
+    for r in a.products:
+        name, days = r.product.name, r.product.supply.values()
+        if not r.customers:
+            yield (f"No one bought \"{name}\" in the last 12 months. Check that its name or match value is exactly "
+                   "the export's \"Lineitem name\" or SKU.")
+        elif not r.from_orders:
+            yield f"\"{name}\" has only {len(r.paces)} usable reorders, so its reminder day comes from the label alone."
+        elif median(r.paces) < min(days) * 0.75:
+            yield (f"\"{name}\" is reordered every {whole(median(r.paces))} days per unit, much faster than the label "
+                   f"says ({min(days)} days at the quickest). Check the label numbers; homes with several pets also do this.")
+        elif median(r.paces) > max(days) * 1.5:
+            yield (f"\"{name}\" is reordered every {whole(median(r.paces))} days per unit, much slower than the label "
+                   f"says ({max(days)} days at the longest). Check the label numbers; mixing in other food also does this.")
     if a.unlisted:
-        yield "These products are in the export but not in your supply file (orders in the last 12 months):"
+        yield "These are in the export but not in your label file. Add any that are food (orders in the last 12 months):"
         for name, n in a.unlisted.most_common(20):
             yield f"    {n:>6,}  {name}"
         if len(a.unlisted) > 20:
@@ -366,16 +551,16 @@ def warnings(a):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Turn a Shopify orders export into a reorder audit.")
+    parser = argparse.ArgumentParser(description="Turn a pet food store's Shopify orders export into a reorder audit.")
     parser.add_argument("orders", help="Shopify orders CSV export, unedited")
-    parser.add_argument("supply", help="CSV with product, supply_days and an optional match column")
+    parser.add_argument("labels", help="CSV of what each bag's label says; see the README")
     parser.add_argument("--store", required=True, help="store name for the report title")
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="last day of the 12 months (default: the newest order's date)")
     parser.add_argument("-o", "--output", help="report file (default: print it)")
     args = parser.parse_args()
     try:
-        result = audit(load_orders(args.orders), load_supply(args.supply), args.as_of)
+        result = audit(load_orders(args.orders), load_labels(args.labels), args.as_of)
         report = render(result, args.store)
         if args.output:
             Path(args.output).write_text(report, encoding="utf-8")
