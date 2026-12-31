@@ -1,0 +1,26 @@
+Name,Email,Financial Status,Paid at,Fulfillment Status,Accepts Marketing,Currency,Subtotal,Shipping,Taxes,Total,Discount Code,Discount Amount,Created at,Lineitem quantity,Lineitem name,Lineitem price,Cancelled at,Tags
+#1001,ana@example.com,paid,2026-03-01 10:00:00 -0500,fulfilled,yes,USD,60.00,8.00,3.00,71.00,,0.00,2026-03-01 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1002,ana@example.com,paid,2026-04-10 10:00:00 -0500,fulfilled,yes,USD,60.00,8.00,3.00,71.00,,0.00,2026-04-10 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1003,ben@example.com,paid,2026-02-01 10:00:00 -0500,fulfilled,yes,USD,120.00,8.00,3.00,131.00,,0.00,2026-02-01 10:00:00 -0500,2,Adult Dry Dog Food - 25 lb,60.00,,
+#1004,ben@example.com,paid,2026-04-22 10:00:00 -0500,fulfilled,yes,USD,60.00,8.00,3.00,71.00,,0.00,2026-04-22 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1005,cam@example.com,paid,2026-06-01 10:00:00 -0500,fulfilled,yes,USD,70.00,8.00,3.00,81.00,,0.00,2026-06-01 10:00:00 -0500,1,Rope Toy,10.00,,
+#1005,cam@example.com,,,,,,,,,,,,2026-06-01 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1006,dee@example.com,refunded,2026-05-01 10:00:00 -0500,fulfilled,yes,USD,60.00,8.00,3.00,71.00,,0.00,2026-05-01 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1007,dee@example.com,paid,2026-05-03 10:00:00 -0500,fulfilled,no,USD,60.00,8.00,3.00,71.00,,0.00,2026-05-03 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1008,eli@example.com,paid,2026-07-04 10:00:00 -0500,unfulfilled,yes,USD,60.00,8.00,3.00,71.00,,0.00,2026-07-04 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,2026-07-05 12:00:00 -0500,
+#1009,fay@example.com,voided,,unfulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-07-10 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,
+#1010,gus@example.com,paid,2026-07-01 10:00:00 -0500,fulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-07-01 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,"Subscription, Subscription First Order"
+#1011,gus@example.com,paid,2026-07-31 10:00:00 -0500,fulfilled,yes,USD,18.00,8.00,3.00,29.00,SAVE,2.00,2026-07-31 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,"Subscription, Subscription Recurring Order"
+#1012,gus@example.com,paid,2026-08-30 10:00:00 -0500,fulfilled,yes,USD,18.00,8.00,3.00,29.00,SAVE,2.00,2026-08-30 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,"Subscription, Subscription Recurring Order"
+#1013,Hana@Example.com,paid,2026-08-01 10:00:00 -0500,fulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-08-01 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,
+#1014,hana@example.com ,paid,2026-09-02 10:00:00 -0500,fulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-09-02 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,
+#1015,ian@example.com,paid,2026-12-20 10:00:00 -0500,fulfilled,yes,USD,60.00,8.00,3.00,71.00,,0.00,2026-12-20 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1016,joy@example.com,paid,2026-08-15 10:00:00 -0500,fulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-08-15 10:00:00 -0500,2,Rope Toy,10.00,,
+#1017,kai@example.com,paid,2026-09-01 10:00:00 -0500,fulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-09-01 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,
+#1018,kai@example.com,paid,2026-10-01 10:00:00 -0500,fulfilled,yes,USD,60.00,8.00,3.00,71.00,,0.00,2026-10-01 10:00:00 -0500,1,Adult Dry Dog Food - 25 lb,60.00,,
+#1019,lou@example.com,paid,2026-03-10 10:00:00 -0500,fulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-03-10 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,
+#1020,lou@example.com,paid,2026-04-11 10:00:00 -0500,fulfilled,yes,USD,20.00,8.00,3.00,31.00,,0.00,2026-04-11 10:00:00 -0500,1,Adult Dry Dog Food - 5 lb,20.00,,
+#1021,mia@example.com,paid,2025-11-01 10:00:00 -0500,fulfilled,yes,USD,30.00,8.00,3.00,41.00,,0.00,2025-11-01 10:00:00 -0500,1,Indoor Cat Food - 6 lb,30.00,,
+#1022,ned@example.com,paid,2026-03-01 10:00:00 -0500,fulfilled,yes,USD,30.00,8.00,3.00,41.00,,0.00,2026-03-01 10:00:00 -0500,1,Indoor Cat Food - 6 lb,30.00,,
+#1023,ned@example.com,paid,2026-04-23 10:00:00 -0500,fulfilled,yes,USD,30.00,8.00,3.00,41.00,,0.00,2026-04-23 10:00:00 -0500,1,Indoor Cat Food - 6 lb,30.00,,
+#1024,oki@example.com,paid,2026-05-01 10:00:00 -0500,fulfilled,yes,USD,30.00,8.00,3.00,41.00,,0.00,2026-05-01 10:00:00 -0500,1,Indoor Cat Food - 6 lb,30.00,,

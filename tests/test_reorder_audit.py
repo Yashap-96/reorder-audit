@@ -14,7 +14,8 @@ import reorder_audit as ra  # noqa: E402
 
 AS_OF = date(2026, 12, 1)
 FIELDS = ["Name", "Email", "Phone", "Financial Status", "Currency", "Subtotal", "Total", "Created at",
-          "Lineitem quantity", "Lineitem name", "Lineitem sku", "Cancelled at", "Tags", "Source", "Notes"]
+          "Lineitem quantity", "Lineitem name", "Lineitem sku", "Cancelled at", "Tags", "Source", "Notes",
+          "Accepts Marketing"]
 
 
 def product(name, food=None, **days):
@@ -245,7 +246,7 @@ def test_pet_size_is_read_from_the_orders(run, days, size, run_out, reminder):
 
 def test_two_bags_last_twice_as_long(run):
     big = run(paced(70, qty=2)).products[0]
-    assert (big.median_gap, big.size, big.run_out) == (70, "large", 33)
+    assert (big.median_gap, big.size, big.run_out) == (35, "large", 33)
 
 
 def test_same_product_twice_in_an_order_adds_up(run):
@@ -262,7 +263,7 @@ def test_mixed_sizes_in_one_order_say_nothing_about_one_bag(run):
         who = f"p{i}@example.com"
         rows += [row(f"#a{i}", who, 90), more(f"#a{i}", who, 90, "Dry 5 lb"), row(f"#b{i}", who, 20)]
     big = run(rows).products[0]
-    assert big.median_gap == 70 and not big.from_orders
+    assert big.median_gap is None and not big.from_orders
 
 
 def test_too_few_reorders_falls_back_to_the_label(run):
@@ -321,6 +322,46 @@ def test_one_time_buyers_with_food_left(run):
     assert (a.one_time, a.not_run_out) == (3, 2)
 
 
+def test_money_leaves_out_buyers_with_food_left(run):
+    a = run(history("a@example.com", [59]) + history("b@example.com", [60]) + history("c@example.com", [100]))
+    assert (a.one_time, a.run_out) == (3, 2)
+    assert a.money_at_stake == pytest.approx(2 * 0.10 * 70)
+    assert a.money_all_one_time == pytest.approx(3 * 0.10 * 70)
+
+
+def test_emailable_buyers_agreed_and_have_run_out(run):
+    yes, no = {"Accepts Marketing": "yes"}, {"Accepts Marketing": "no"}
+    a = run([row("#1", "yes@example.com", 100, **yes), more("#1", "yes@example.com", 100, "Rope toy"),
+             row("#2", "no@example.com", 100, **no),
+             row("#3", "recent@example.com", 10, **yes),
+             row("#4", "", 100, Phone="555 0100", **yes),                     # nothing to email
+             row("#5", "changed@example.com", 102, status="refunded", **yes),  # the kept order says no
+             row("#6", "changed@example.com", 100, **no),
+             row("#7", "mixed@example.com", 130, **yes), row("#8", "mixed@example.com", 130, **no)])
+    assert (a.one_time, a.run_out, a.emailable) == (6, 5, 1)
+    assert a.money_if_emailable == pytest.approx(0.10 * a.aov)
+
+
+def test_no_consent_column_is_unknown_not_zero(tmp_path):
+    path = tmp_path / "o.csv"
+    path.write_text("Name,Email,Financial Status,Subtotal,Created at,Lineitem quantity,Lineitem name\n"
+                    "#1,a@example.com,paid,70,2026-01-05,1,Dry 25 lb\n")
+    a = ra.audit(ra.load_orders(path), [BIG], AS_OF)
+    assert a.emailable is None
+    assert "agreed to marketing email" not in ra.render(a, "S")
+    assert "Accepts Marketing" in "\n".join(ra.warnings(a))
+
+
+def test_answer_key():
+    """Every number in the hand-worked answer key for sample/test_orders.csv."""
+    a = ra.audit(ra.load_orders(ROOT / "sample/test_orders.csv"), ra.load_labels(ROOT / "sample/test_labels.csv"),
+                 date(2026, 12, 27))
+    assert sum(a.skipped.values()) == 3
+    assert (a.customers, a.one_time, a.not_run_out, a.run_out, a.emailable) == (11, 4, 1, 3, 2)
+    assert [round(n, 2) for n in (a.aov, a.money_all_one_time, a.money_at_stake)] == [41.89, 16.76, 12.57]
+    assert [(p.customers, p.repeaters, p.median_gap) for p in a.products] == [(6, 2, 40), (4, 4, 32), (2, 1, 53)]
+
+
 # --- Bad input --------------------------------------------------------------
 
 def test_no_food_customers_is_an_error(run):
@@ -377,15 +418,15 @@ def test_report_keeps_the_doc_layout():
     text = ra.render(make_audit(), "Example Pet Food Co.")
     assert text.startswith("# Reorder audit: Example Pet Food Co.\n")
     for line in [
-        "| Product | Supply per unit | Customers (12 months) | Bought again | Typical gap between orders | Best reminder day |",
+        "| Product | Supply per unit | Customers (12 months) | Bought again | Typical gap per unit | Best reminder day |",
         "| Dry food, 25 lb | 30 days (large pet) | 3,200 | 31% | 36 days | Day 24 |",
         "| Cat food, 6 lb | 60 days | 1,900 | 24% | 71 days | Day 50 |",
     ]:
         assert line in text.splitlines()
     assert "**The short version:** 73% of your food customers" in text
     assert "about $18,000 a year" in text and "assuming they win back 1 in 10" in text
-    assert ("4,381 of 6,000 food customers bought once. If run-out reminders bring back 1 in 10 of them for one more "
-            "order at your $42 average, that’s about 438 orders, or $18,400 a year. The 1 in 10 is an assumption to "
+    assert ("4,381 of 6,000 food customers bought once, and 4,381 of those should have run out of food by now. If "
+            "run-out reminders bring back 1 in 10 of those 4,381 for one more order at your $42 average, that’s about 438 orders, or $18,400 a year. The 1 in 10 is an assumption to "
             "test, not a promise.") in text
     order = ["The short version", "| Product", "Money at stake", "Three fixes", "What I’d check", "How I counted"]
     assert sorted(order, key=text.index) == order
@@ -412,15 +453,29 @@ def test_short_version_describes_the_spread():
     text = ra.render(make_audit(products=[result("Dry", {"large": 30}, 50, 20, 40, "large", 30, range(20, 81, 5))]), "S")
     assert "come within 35 days per bag, and another quarter take 65 or more" in text
     steady = ra.render(make_audit(products=[result("Dry", {"large": 30}, 50, 20, 40, "large", 30, [40] * 20)]), "S")
-    assert "typically come back after 40 days" in steady and "quarter" not in steady
+    assert "typically come back after 40 days per unit" in steady and "quarter" not in steady
 
 
 def test_no_one_time_buyers_or_very_few():
     none = ra.render(make_audit(one_time=0), "S")
     assert "$0" not in none and "0%" not in none.split("|")[0]
     few = ra.render(make_audit(one_time=3, customers=9), "S")
-    assert "less than 1 order, or $13 a year" in few
+    assert "less than 1 order, or $12.60 a year" in few
     assert "that’s about 1 order, or $42 a year" in ra.render(make_audit(one_time=10), "S")
+
+
+def test_money_text_leads_with_run_out_buyers_and_shows_emailable():
+    text = ra.render(make_audit(one_time=4000, not_run_out=1000, emailable=1500), "S")
+    assert "about $13,000 a year" in text.split("| Product")[0]
+    assert "3,000 of those should have run out" in text and "or $12,600 a year" in text
+    assert "1,500 of the 3,000 agreed to marketing email. Counting only them, it’s $6,300 a year." in text
+    assert "Counting them too would make the money at stake $16,800." in text
+
+
+def test_nothing_at_stake_while_every_one_time_buyer_has_food():
+    text = ra.render(make_audit(one_time=5, not_run_out=5, emailable=0), "S")
+    assert "none of them should have run out of food yet" in text
+    assert "$0" not in text and "could bring back" not in text
 
 
 @pytest.mark.parametrize("n,words", [(1, "Food 0:**"), (2, "both products:**"), (3, "all three products:**"),
@@ -477,7 +532,7 @@ def test_long_list_of_unlisted_products_is_cut(run):
 
 def test_money_formats():
     assert [ra.money(42, "USD"), ra.money(41.6, "GBP"), ra.money(5, "CAD")] == ["$42", "£41.60", "CAD 5"]
-    assert [ra.money(18400.2, "USD", 2), ra.money(18400.2, "USD", 3), ra.money(12.6, "USD", 3)] == ["$18,000", "$18,400", "$13"]
+    assert [ra.money(18400.2, "USD", 2), ra.money(18400.2, "USD", 3), ra.money(12.57, "USD", 3)] == ["$18,000", "$18,400", "$12.57"]
 
 
 # --- The command ------------------------------------------------------------

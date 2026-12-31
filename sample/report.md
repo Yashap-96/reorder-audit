@@ -1,15 +1,15 @@
 # Reorder audit: Example Pet Food Co. (made-up data)
 
-**The short version:** 68% of your food customers in the last 12 months have bought only once. Pets eat at different speeds: a quarter of reorders of Adult dry dog food, 25 lb come within 34 days per bag, and another quarter take 56 or more, so one reminder date can’t suit every pet. Reminders timed to when the bag runs out, plus a subscribe-and-save option, could bring back about $19,000 a year in orders you’re missing now, assuming they win back 1 in 10 one-time buyers.
+**The short version:** 68% of your food customers in the last 12 months have bought only once. Pets eat at different speeds: a quarter of reorders of Adult dry dog food, 25 lb come within 34 days per bag, and another quarter take 56 or more, so one reminder date can’t suit every pet. Reminders timed to when the bag runs out, plus a subscribe-and-save option, could bring back about $16,000 a year in orders you’re missing now, assuming they win back 1 in 10 one-time buyers whose food has run out.
 
-| Product | Supply per unit | Customers (12 months) | Bought again | Typical gap between orders | Best reminder day |
+| Product | Supply per unit | Customers (12 months) | Bought again | Typical gap per unit | Best reminder day |
 | --- | --- | --- | --- | --- | --- |
-| Adult dry dog food, 25 lb | 33 days (large pet) | 2,701 | 32% | 40 days | Day 26 |
-| Adult dry dog food, 5 lb | 28 days (small pet) | 1,220 | 39% | 32 days | Day 22 |
+| Adult dry dog food, 25 lb | 33 days (large pet) | 2,701 | 32% | 39 days | Day 26 |
+| Adult dry dog food, 5 lb | 28 days (small pet) | 1,220 | 39% | 31 days | Day 22 |
 | Trial bag, 1 lb | 5 days (small pet) | 749 | 31% | 7 days | Day 4 |
 | Indoor cat food, 6 lb | 50 days | 1,176 | 32% | 53 days | Day 40 |
 
-**Money at stake:** 3,809 of 5,611 food customers bought once. If run-out reminders bring back 1 in 10 of them for one more order at your $49.41 average, that’s about 381 orders, or $18,800 a year. The 1 in 10 is an assumption to test, not a promise.
+**Money at stake:** 3,809 of 5,611 food customers bought once, and 3,318 of those should have run out of food by now. If run-out reminders bring back 1 in 10 of those 3,318 for one more order at your $49.41 average, that’s about 332 orders, or $16,400 a year. The 1 in 10 is an assumption to test, not a promise. 1,661 of the 3,318 agreed to marketing email. Counting only them, it’s $8,210 a year.
 
 **Three fixes, in order:**
 
@@ -32,9 +32,10 @@
 
 - The 12 months end on 2026-12-27. “Bought again” means a later order of the same food in any size or flavor. “Bought once” means one purchase of anything.
 - Supply comes from the feeding guide on the label. Your orders don’t show how big each pet is, so the size shown is the one that best fits how fast your customers reorder.
+- The typical gap is the days until the next order divided by the units bought, so two bags that last 80 days count as 40.
 - Reminder days count from the order date and are for one unit. Someone who buys two needs the reminder later.
 - Average order value covers orders with food in them, after discounts, before shipping and tax.
 - Subscription renewals count as buying again, but not toward the typical gap, because the subscription sets their date.
-- 491 of the 3,809 one-time buyers bought so recently that their food shouldn’t have run out yet. Some of them may still reorder on their own.
+- 491 of the 3,809 one-time buyers bought so recently that their food shouldn’t have run out yet. Some of them may still reorder on their own. Counting them too would make the money at stake $18,800.
 - 480 customers who didn’t buy any of these products aren’t counted.
 - Left out: 305 orders cancelled, refunded or voided.

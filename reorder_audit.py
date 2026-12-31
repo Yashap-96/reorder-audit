@@ -53,6 +53,7 @@ class Order:
     status: str = ""
     cancelled: bool = False
     renewal: bool = False  # placed by a subscription, not by the customer
+    consent: Optional[bool] = None  # agreed to marketing email; None: the export doesn't say
     subtotal: Optional[float] = None
     currency: str = ""
     items: list = field(default_factory=list)  # (line item name, SKU, quantity)
@@ -63,7 +64,7 @@ class ProductResult:
     product: Product
     customers: int
     repeaters: int
-    median_gap: Optional[float]
+    median_gap: Optional[float]  # days per unit
     paces: list        # days per unit, one for each usable reorder
     size: str          # the pet size whose label days fit this product's buyers best
     run_out: int       # days until a typical buyer runs out
@@ -82,17 +83,31 @@ class Audit:
     aov: float
     renewal_share: float = 0
     not_run_out: int = 0      # one-time buyers who should still have food left
+    emailable: Optional[int] = None  # of those who have run out, how many agreed to marketing email
     other_customers: int = 0  # bought only things that aren't in the label file
     unlisted: Counter = field(default_factory=Counter)  # line item name -> orders in window
     skipped: Counter = field(default_factory=Counter)   # reason -> orders in window
 
     @property
+    def run_out(self):
+        """One-time buyers whose food should be gone: the ones a reminder could win back."""
+        return self.one_time - self.not_run_out
+
+    @property
     def winback_orders(self):
-        return self.one_time * WINBACK_RATE
+        return self.run_out * WINBACK_RATE
 
     @property
     def money_at_stake(self):
         return self.winback_orders * self.aov
+
+    @property
+    def money_if_emailable(self):
+        return self.emailable * WINBACK_RATE * self.aov
+
+    @property
+    def money_all_one_time(self):
+        return self.one_time * WINBACK_RATE * self.aov
 
 
 def reminder_day(supply_days):
@@ -251,6 +266,8 @@ def load_orders(path):
             raise AuditError(f"{path} line {line}: can't read the date, quantity or subtotal. Use the "
                              "file exactly as Shopify exported it (Excel changes dates when it saves).") from None
         order.customer = order.customer or customer_key(row)
+        if order.consent is None and (row.get("Accepts Marketing") or "").strip():
+            order.consent = normalize(row["Accepts Marketing"]) in ("yes", "true")
         order.status = order.status or normalize(row["Financial Status"])
         order.currency = order.currency or (row.get("Currency") or "").strip()
         order.cancelled = order.cancelled or bool((row.get("Cancelled at") or "").strip())
@@ -292,7 +309,7 @@ def typical_buyer(supply, paces):
 def measure(product, histories, renewals, window_start):
     """One product's row. histories: customer -> day -> units of each product of the same food."""
     customers = repeaters = 0
-    gaps, paces = [], []
+    paces = []
     for customer, history in histories.items():
         days = sorted(history)
         bought = [d for d in days if product in history[d]]
@@ -304,11 +321,9 @@ def measure(product, histories, renewals, window_start):
             # A renewal's date was set by the subscription, so it says nothing about how fast food goes.
             if product not in history[day] or following <= window_start or (customer, following) in renewals:
                 continue
-            gap = (following - day).days
-            gaps.append(gap)
             if len(history[day]) == 1:  # with two sizes bought together, the gap can't be split between them
-                paces.append(gap / history[day][product])
-    return ProductResult(product, customers, repeaters, median(gaps) if gaps else None, paces,
+                paces.append((following - day).days / history[day][product])
+    return ProductResult(product, customers, repeaters, median(paces) if paces else None, paces,
                          *typical_buyer(product.supply, paces))
 
 
@@ -370,12 +385,19 @@ def audit(orders, products, as_of=None):
                 until = day + timedelta(days=r.run_out * units[r.product])
                 supplied_until[customer] = max(supplied_until[customer], until)
 
+    # A one-time buyer can have several orders on their one day; every one has to say yes.
+    run_out = {c for c in one_time if supplied_until[c] <= as_of}
+    emailable = None
+    if any(o.consent is not None for o in food_orders):
+        refused = {o.customer for o in food_orders if not o.consent}
+        emailable = sum("@" in c for c in run_out - refused)
+
     return Audit(
         as_of=as_of, first_order=min(o.day for o in orders), currency=next(iter(currencies), "USD"),
         products=results, customers=len(food_customers), one_time=len(one_time),
         aov=sum(o.subtotal for o in food_orders) / len(food_orders),
         renewal_share=sum(o.renewal for o in food_orders) / len(food_orders),
-        not_run_out=sum(supplied_until[c] > as_of for c in one_time),
+        not_run_out=len(one_time - run_out), emailable=emailable,
         other_customers=len(all_customers - food_customers), unlisted=unlisted, skipped=+skipped)
 
 
@@ -394,8 +416,8 @@ def whole(n):
 
 
 def money(amount, currency, figures=None):
-    """Exact to the cent, or rounded to some significant figures for estimates."""
-    if figures:
+    """Exact to the cent, or rounded to some significant figures for estimates of $100 or more."""
+    if figures and amount >= 100:
         digits = len(str(int(amount)))
         text = f"{round(amount, min(0, figures - digits)):,.0f}"
     else:
@@ -417,8 +439,8 @@ def pace_text(r):
                     f"days per bag, and another quarter take {whole(late)} or more, so one reminder date can’t suit "
                     "every pet.")
     if r.median_gap is None:
-        return f"No one has chosen to reorder {name} yet, so there is no typical gap to show."
-    return f"Repeat buyers of {name} typically come back after {count(whole(r.median_gap), 'day')}."
+        return f"No reorder of {name} shows how long one unit lasts yet, so there is no typical gap to show."
+    return f"Repeat buyers of {name} typically come back after {count(whole(r.median_gap), 'day')} per unit."
 
 
 def days_by_size(r):
@@ -442,17 +464,26 @@ def render(a, store):
     which = {1: lead.product.name, 2: "both products", 3: "all three products", 4: "all four products"}.get(
         n, f"all {n} products")
 
-    if a.one_time:
-        opening = f"{percent(a.one_time, a.customers)} of your food customers in the last 12 months have bought only once."
+    opening = f"{percent(a.one_time, a.customers)} of your food customers in the last 12 months have bought only once."
+    if a.run_out:
         payoff = (" Reminders timed to when the bag runs out, plus a subscribe-and-save option, could bring back about "
                   f"{money(a.money_at_stake, a.currency, 2)} a year in orders you’re missing now, assuming they win "
-                  "back 1 in 10 one-time buyers.")
+                  "back 1 in 10 one-time buyers whose food has run out.")
         orders = whole(a.winback_orders)
         orders_text = f"about {count(orders, 'order')}" if a.winback_orders >= 1 else "less than 1 order"
-        stake = (f"{a.one_time:,} of {count(a.customers, 'food customer')} bought once. If run-out reminders bring "
-                 f"back 1 in 10 of them for one more order at your {money(a.aov, a.currency)} average, that’s "
+        stake = (f"{a.one_time:,} of {count(a.customers, 'food customer')} bought once, and {a.run_out:,} of those "
+                 "should have run out of food by now. If run-out reminders bring "
+                 f"back 1 in 10 of those {a.run_out:,} for one more order at your {money(a.aov, a.currency)} average, that’s "
                  f"{orders_text}, or {money(a.money_at_stake, a.currency, 3)} a year. "
                  "The 1 in 10 is an assumption to test, not a promise.")
+        if a.emailable is not None:
+            stake += (f" {a.emailable:,} of the {a.run_out:,} agreed to marketing email."
+                      + (f" Counting only them, it’s {money(a.money_if_emailable, a.currency, 3)} a year."
+                         if a.emailable else ""))
+    elif a.one_time:
+        payoff = ""
+        stake = (f"{a.one_time:,} of {count(a.customers, 'food customer')} bought once, but none of them should have "
+                 "run out of food yet, so there is nothing to win back so far.")
     else:
         opening, payoff = "All of your food customers in the last 12 months have bought more than once.", ""
         stake = "no one-time buyers in the last 12 months, so there is nothing to win back here."
@@ -460,7 +491,7 @@ def render(a, store):
     lines = [
         f"# Reorder audit: {store}", "",
         f"**The short version:** {opening} {pace_text(lead)}{payoff}", "",
-        "| Product | Supply per unit | Customers (12 months) | Bought again | Typical gap between orders | Best reminder day |",
+        "| Product | Supply per unit | Customers (12 months) | Bought again | Typical gap per unit | Best reminder day |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     for r in a.products:
@@ -505,6 +536,8 @@ def render(a, store):
         "flavor. “Bought once” means one purchase of anything.",
         "- Supply comes from the feeding guide on the label. Your orders don’t show how big each pet is, so the "
         "size shown is the one that best fits how fast your customers reorder.",
+        "- The typical gap is the days until the next order divided by the units bought, so two bags that last 80 "
+        "days count as 40.",
         "- Reminder days count from the order date and are for one unit. Someone who buys two needs the reminder later.",
         "- Average order value covers orders with food in them, after discounts, before shipping and tax.",
     ]
@@ -518,7 +551,8 @@ def render(a, store):
         lines.append(f"- The order export only goes back to {a.first_order}, so these numbers cover less than 12 months.")
     if a.not_run_out:
         lines.append(f"- {a.not_run_out:,} of the {a.one_time:,} one-time buyers bought so recently that their food "
-                     "shouldn’t have run out yet. Some of them may still reorder on their own.")
+                     "shouldn’t have run out yet. Some of them may still reorder on their own. Counting them too would "
+                     f"make the money at stake {money(a.money_all_one_time, a.currency, 3)}.")
     if a.other_customers:
         verb = "isn’t" if a.other_customers == 1 else "aren’t"
         lines.append(f"- {count(a.other_customers, 'customer')} who didn’t buy any of these products {verb} counted.")
@@ -542,6 +576,9 @@ def warnings(a):
         elif median(r.paces) > max(days) * 1.5:
             yield (f"\"{name}\" is reordered every {whole(median(r.paces))} days per unit, much slower than the label "
                    f"says ({max(days)} days at the longest). Check the label numbers; mixing in other food also does this.")
+    if a.emailable is None:
+        yield ("The export has no Accepts Marketing values, so the report can't say how many one-time buyers agreed "
+               "to marketing email.")
     if a.unlisted:
         yield "These are in the export but not in your label file. Add any that are food (orders in the last 12 months):"
         for name, n in a.unlisted.most_common(20):

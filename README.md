@@ -37,10 +37,10 @@ Each run lists products it found in the export that aren't in your file, so you 
 
 - **Customers:** people (by email, or phone if there's no email) who bought one of these foods in the 365 days up to the newest order. Change the end date with `--as-of YYYY-MM-DD`. People who only bought toys and the like aren't counted.
 - **Bought again:** after buying this product, bought the same `food` on a later day, in any size or flavor. This looks at the whole export. Orders on the same day count as one purchase.
-- **Typical gap:** the median days from buying this product to the next purchase of the same `food`. Subscription renewals are left out, because the subscription sets their date. They're recognized by "subscription" in the order's Tags or Source.
+- **Typical gap:** the median days from buying this product to the next purchase of the same `food`, divided by the units bought, so two bags that last 80 days count as 40. Orders that mix two sizes of the same food are left out, because the days can't be split between them. Subscription renewals are left out, because the subscription sets their date. They're recognized by "subscription" in the order's Tags or Source.
 - **Supply per unit:** the label's days for the pet size closest to the real pace (days between orders ÷ bags bought). With fewer than 10 usable reorders it assumes a medium pet, and the report says so.
 - **Best reminder day:** when 20% of the supply is left, at most 10 days before run-out (30 days → day 24, 60 → day 50, 20 → day 16). If customers reorder sooner than the label suggests, their pace is used instead. Shipping time cancels out: days count from the order date, and the next bag takes about as long to arrive as the last one did.
-- **Money at stake:** food customers with only one purchase of anything × 10% × average order value (Shopify's Subtotal: after discounts, before shipping and tax). The 10% is an assumption, `WINBACK_RATE` in the script; if you change it, change the "1 in 10" wording too.
+- **Money at stake:** food customers with only one purchase of anything, whose food should have run out by the end date, × 10% × average order value (Shopify's Subtotal: after discounts, before shipping and tax). The 10% is an assumption, `WINBACK_RATE` in the script; if you change it, change the "1 in 10" wording too. The report also gives the figure for only those who agreed to marketing email, from the export's Accepts Marketing column.
 - **Left out:** cancelled, fully refunded, voided and $0 orders, and orders with no email or phone.
 
 The "Three fixes" and "What I'd check" sections are template text with the store's products and days filled in. Read them against the store before sending.
@@ -51,5 +51,7 @@ The "Three fixes" and "What I'd check" sections are template text with the store
 pip install pytest
 python3 -m pytest
 ```
+
+`sample/test_orders.csv` is a small invented store whose correct numbers were worked out by hand; `test_answer_key` checks every one.
 
 `sample/make_sample.py` regenerates the sample orders. Client CSVs are ignored by git because they hold personal data; reports aren't.
