@@ -441,12 +441,18 @@ def test_report_gives_reminder_days_by_pet_size():
     assert "Small pet" not in one_size and "by pet size" not in one_size
 
 
-def test_subscription_advice_skips_trial_bags_and_uses_weeks_before_run_out():
+def test_subscription_advice_skips_trial_bags_and_uses_the_nearest_week():
     text = ra.render(make_audit(), "S")
     assert "**Subscribe and save on Dry food, 25 lb first:**" in text  # the trial bag has more buyers
-    assert "every 4 weeks for a large pet and 8 weeks for a medium pet" in text
+    assert "every 4 weeks for a large pet and 9 weeks for a medium pet, with the option to skip one" in text
     assert "already" not in text.split("2. ")[1].split("3. ")[0]
     assert "25% of your food orders are already subscription renewals" in ra.render(make_audit(renewal_share=.25), "S")
+
+
+@pytest.mark.parametrize("days,weeks", [(33, "5 weeks"), (31, "4 weeks"), (32, "5 weeks"), (50, "7 weeks"), (2, "1 week")])
+def test_delivery_is_the_whole_week_nearest_to_the_supply(days, weeks):
+    # 25 lb lasts a large dog 33 days: every 4 weeks would pile up bags
+    assert ra.delivery_text(result("Dry", {"large": days}, 9, 9, 9, "large")) == weeks
 
 
 def test_short_version_describes_the_spread():
@@ -483,7 +489,7 @@ def test_nothing_at_stake_while_every_one_time_buyer_has_food():
 def test_wording_for_each_number_of_products(n, words):
     text = ra.render(make_audit(products=[result(f"Food {i}", {"medium": 9}, 10 - i, 5, 50) for i in range(n)]), "S")
     assert f"**Run-out reminders for {words}" in text
-    assert f"**Subscribe and save on Food 0{' first' if n > 1 else ''}:** Offer delivery every 1 week, starting" in text
+    assert f"**Subscribe and save on Food 0{' first' if n > 1 else ''}:** Offer delivery every 1 week, with the option to skip one, starting" in text
 
 
 def test_subscribe_first_needs_two_weeks_of_food():

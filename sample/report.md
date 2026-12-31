@@ -14,7 +14,7 @@
 **Three fixes, in order:**
 
 1. **Run-out reminders for all four products:** one email on the day shown above, a second 5 days later, both skipped for anyone who already reordered. Ask for the pet’s weight at signup or checkout, and use the by-size days below once you know it. After someone’s second order, time it to their own gap.
-2. **Subscribe and save on Adult dry dog food, 25 lb first:** 9% of your food orders are already subscription renewals, so build on that. Offer delivery every 4 weeks for a large pet and 8 weeks for a medium pet, starting with 10% off.
+2. **Subscribe and save on Adult dry dog food, 25 lb first:** 9% of your food orders are already subscription renewals, so build on that. Offer delivery every 5 weeks for a large pet and 9 weeks for a medium pet, with the option to skip one, starting with 10% off.
 3. **Cancel saves and payment recovery:** offer a skip, a longer gap between deliveries or a smaller bag before a cancel goes through, and retry failed cards before the subscription ends.
 
 **Reminder day by pet size:**

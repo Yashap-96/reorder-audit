@@ -449,8 +449,8 @@ def days_by_size(r):
 
 
 def delivery_text(r):
-    """Whole weeks, rounded down so the next bag lands before the last one is empty."""
-    weeks = [(max(1, days // 7), size) for size, days in reversed(list(days_by_size(r).items()))]
+    """The whole week nearest to the supply. Always rounding down piles up bags: 33 days would become 28."""
+    weeks = [(max(1, whole(days / 7)), size) for size, days in reversed(list(days_by_size(r).items()))]
     if len(weeks) == 1:
         return count(weeks[0][0], "week")
     parts = [f"{count(n, 'week')} for a {size} pet" for n, size in weeks]
@@ -514,7 +514,7 @@ def render(a, store):
            if by_size else "")
         + "After someone’s second order, time it to their own gap.",
         f"2. **Subscribe and save on {lead.product.name}{' first' if n > 1 else ''}:** {already}Offer delivery every "
-        f"{delivery_text(lead)}, starting with 10% off.",
+        f"{delivery_text(lead)}, with the option to skip one, starting with 10% off.",
         "3. **Cancel saves and payment recovery:** offer a skip, a longer gap between deliveries or a smaller bag "
         "before a cancel goes through, and retry failed cards before the subscription ends.", "",
     ]
