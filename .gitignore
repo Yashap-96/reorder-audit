@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+# Client exports hold customers' personal data: never commit them.
+*.csv
+!sample/*.csv
+/clients/
